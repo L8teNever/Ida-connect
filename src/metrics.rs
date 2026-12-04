@@ -248,7 +248,7 @@ pub fn info(mesh: Value) -> Value {
         "hostname": hostname, "os": os, "kernel": read(&format!("{}/sys/kernel/osrelease", h.proc_dir)).trim(),
         "arch": std::env::consts::ARCH, "cpu_model": cpu_model, "board": model, "cores": cores,
         "mem_total": meminfo(&h.proc_dir).get("MemTotal").copied().unwrap_or(0) * 1024,
-        "mode": "systemd", "mesh": mesh, "boot": now.saturating_sub(up as u64),
+        "mode": "systemd", "platform": "linux", "mesh": mesh, "boot": now.saturating_sub(up as u64),
         "agent": env!("CARGO_PKG_VERSION"),
     })
 }

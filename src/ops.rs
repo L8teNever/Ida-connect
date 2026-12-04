@@ -2,13 +2,17 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::time::Duration;
+#[cfg(unix)]
 use tokio::io::AsyncReadExt;
 
 use crate::host;
 
+#[cfg(unix)]
 pub const INSTALL_URL: &str = "https://raw.githubusercontent.com/L8teNever/Ida-connect/main/install.sh";
+#[cfg(unix)]
 const OUT_MAX: usize = 256 * 1024;
 const READ_MAX: u64 = 4 * 1024 * 1024;
 
@@ -39,6 +43,9 @@ pub async fn handle(op: &str, r: &Value) -> Result<Value, String> {
 /// `docker login` mit dem Token von Health (private Images von ghcr.io laden – für `docker compose pull` und Watchtower).
 /// Ist der Zugang schon so eingetragen, passiert nichts. Kein Docker auf dem Gerät: übersprungen.
 async fn docker_login(registry: &str, user: &str, token: &str) -> Result<Value, String> {
+    if cfg!(windows) {
+        return Ok(json!({"skipped": "kein Docker (Windows)"}));
+    }
     let ok = |v: &str, extra: &str| !v.is_empty() && v.len() < 256 && v.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
     if !ok(registry, ".-:") || !ok(user, "-_") || !ok(token, "_-") {
         return Err("Registry, Benutzer oder Token ungültig".into());
@@ -68,12 +75,26 @@ async fn docker_login(registry: &str, user: &str, token: &str) -> Result<Value, 
     Ok(json!({"changed": true}))
 }
 
+#[cfg(unix)]
 fn cut(b: &[u8]) -> String {
     let s = String::from_utf8_lossy(&b[..b.len().min(OUT_MAX)]).to_string();
     if b.len() > OUT_MAX { s + "\n… (gekürzt)" } else { s }
 }
 
+/// Windows: PowerShell als der Benutzer, unter dem ida-connect läuft (anderer Benutzer geht nicht).
+#[cfg(windows)]
+pub async fn exec(cmd: &str, user: &str, timeout: u64) -> Result<Value, String> {
+    if cmd.trim().is_empty() {
+        return Err("cmd fehlt".into());
+    }
+    if !user.is_empty() && !user.eq_ignore_ascii_case(&std::env::var("USERNAME").unwrap_or_default()) {
+        return Err("Unter Windows laufen Befehle nur als der angemeldete Benutzer".into());
+    }
+    crate::win::exec(cmd, timeout).await
+}
+
 /// sh -c auf dem Gerät, mit Zeitlimit. user = optional anderer Benutzer.
+#[cfg(unix)]
 pub async fn exec(cmd: &str, user: &str, timeout: u64) -> Result<Value, String> {
     if cmd.trim().is_empty() {
         return Err("cmd fehlt".into());
@@ -117,7 +138,22 @@ pub async fn exec(cmd: &str, user: &str, timeout: u64) -> Result<Value, String> 
     }
 }
 
+#[cfg(unix)]
+fn mtime_mode(m: &std::fs::Metadata) -> (i64, String) {
+    (m.mtime(), format!("{:o}", m.permissions().mode() & 0o7777))
+}
+
+#[cfg(windows)]
+fn mtime_mode(m: &std::fs::Metadata) -> (i64, String) {
+    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    (t, if m.permissions().readonly() { "r".into() } else { String::new() })
+}
+
 fn fs_list(path: &str) -> Result<Value, String> {
+    #[cfg(windows)]
+    if path.trim_end_matches(['/', '\\']).is_empty() {
+        return Ok(json!({"path": "/", "entries": crate::win::drives()}));
+    }
     let p = host::get().path(if path.is_empty() { "/" } else { path })?;
     let mut entries = Vec::new();
     for e in std::fs::read_dir(&p).map_err(|e| e.to_string())?.flatten() {
@@ -130,7 +166,8 @@ fn fs_list(path: &str) -> Result<Value, String> {
         } else {
             "f"
         };
-        entries.push(json!([name, typ, lm.len(), lm.mtime(), format!("{:o}", lm.permissions().mode() & 0o7777)]));
+        let (mtime, mode) = mtime_mode(&lm);
+        entries.push(json!([name, typ, lm.len(), mtime, mode]));
     }
     entries.sort_by(|a, b| {
         let da = a[1].as_str().unwrap_or("").contains('d');
@@ -166,14 +203,14 @@ fn fs_write(path: &str, d: &str, append: bool, mkdirs: bool) -> Result<Value, St
     } else {
         // atomar: in Nachbardatei schreiben, Rechte übernehmen, umbenennen
         let tmp = p.with_file_name(format!(".{}.ida-tmp", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-        let mode = std::fs::metadata(&p).map(|m| m.permissions().mode()).ok();
+        let mode = std::fs::metadata(&p).map(|m| m.permissions()).ok();
         {
             let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
             f.write_all(&data).map_err(|e| e.to_string())?;
             f.sync_all().map_err(|e| e.to_string())?;
         }
         if let Some(m) = mode {
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m));
+            let _ = std::fs::set_permissions(&tmp, m);
         }
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
     }
@@ -186,6 +223,9 @@ fn fs_delete(path: &str, recursive: bool) -> Result<Value, String> {
         return Err("/ wird nicht gelöscht".into());
     }
     let p = host::get().path(path)?;
+    if p.parent().is_none() {
+        return Err("Laufwerke/Wurzel werden nicht gelöscht".into());
+    }
     let m = p.symlink_metadata().map_err(|e| e.to_string())?;
     if m.is_dir() {
         if recursive { std::fs::remove_dir_all(&p) } else { std::fs::remove_dir(&p) }
@@ -196,7 +236,22 @@ fn fs_delete(path: &str, recursive: bool) -> Result<Value, String> {
     Ok(json!({}))
 }
 
+/// Windows: Cloudflare Mesh richtet ida-connect dort (noch) nicht ein – Verbindung über die öffentliche Adresse.
+#[cfg(windows)]
+pub async fn mesh_status() -> Value {
+    json!({"ip": "", "status": "nicht eingerichtet", "detail": "", "supported": false})
+}
+
+#[cfg(windows)]
+pub async fn mesh_reconnect() {}
+
+#[cfg(windows)]
+pub async fn mesh_setup(_token: &str) -> Result<Value, String> {
+    Err("Cloudflare Mesh richtet ida-connect unter Windows nicht ein – das Gerät verbindet sich über die öffentliche Adresse.".into())
+}
+
 /// Mesh: IP der Schnittstelle CloudflareWARP und Status von warp-cli.
+#[cfg(unix)]
 pub async fn mesh_status() -> Value {
     let h = host::get();
     let ip = exec("ip -4 -o addr show CloudflareWARP 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1", "", 5)
@@ -224,6 +279,7 @@ pub async fn mesh_status() -> Value {
 }
 
 /// WARP wieder verbinden (Dienst starten, `warp-cli connect`) – wenn Health nur noch über das Mesh erreichbar ist.
+#[cfg(unix)]
 pub async fn mesh_reconnect() {
     let _ = exec(
         "command -v warp-cli >/dev/null 2>&1 || exit 0; \
@@ -235,6 +291,7 @@ pub async fn mesh_reconnect() {
     .await;
 }
 
+#[cfg(unix)]
 const MESH_SCRIPT: &str = r#"set -e
 # apt kann gerade belegt sein (Systemupdates): bis zu 7,5 Minuten warten statt sofort aufzugeben (exec-Limit 900 s)
 apt_get() {
@@ -278,16 +335,20 @@ warp-cli --accept-tos status
 
 /// Nur eine Mesh-Einrichtung gleichzeitig (Health nach dem Koppeln, Knopf in Health, lokale Seite) –
 /// sonst blockieren sich die apt-Läufe gegenseitig.
+#[cfg(unix)]
 static MESH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(unix)]
 struct MeshBusy;
 
+#[cfg(unix)]
 impl Drop for MeshBusy {
     fn drop(&mut self) {
         MESH_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
+#[cfg(unix)]
 pub async fn mesh_setup(token: &str) -> Result<Value, String> {
     if MESH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return Err("Die Mesh-Einrichtung läuft schon – bitte warten, bis sie fertig ist.".into());
@@ -308,7 +369,7 @@ pub async fn mesh_setup(token: &str) -> Result<Value, String> {
     if ok { Ok(json!({"output": out, "mesh": mesh_status().await})) } else { Err(format!("Mesh-Einrichtung fehlgeschlagen:\n{out}")) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

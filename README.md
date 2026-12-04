@@ -45,6 +45,35 @@ ida-connect läuft als **Systemdienst** (`ida-connect.service`, systemd) direkt 
 Gerät, startet bei einem Absturz von selbst neu (nach 5 s) und ist auf 64 MB RAM begrenzt. Das Programm liegt unter
 `/usr/local/bin/ida-connect`, die Konfiguration unter `/etc/ida-connect/`.
 
+## Windows
+
+ida-connect läuft auch auf einem Windows-PC (64 Bit, Windows 10/11). Damit kann IDA auf dem PC arbeiten: Befehle (PowerShell),
+Dateien, Terminal, Messwerte, z. B. für IDA Code über „Geräte wählen“.
+
+Den fertigen Befehl gibt IDA Health unter **„Gerät hinzufügen“ → Windows**. Ihn in einer normalen PowerShell einfügen
+(**kein** Administrator nötig):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/L8teNever/Ida-connect/main/install.ps1))) -Server https://health.example.com -Code abc123-def456-789abc
+```
+
+* Das Programm landet in `%LOCALAPPDATA%\Programs\ida-connect`, zusammen mit `config.json` (Kopplung), `ida-connect.log` und der
+  alten Version nach einem Update. Der Ordner kommt in den PATH, dann geht `ida-connect status` im Terminal.
+* Es startet über die Aufgabenplanung (Aufgabe **„ida-connect“**) bei deiner Anmeldung, ohne Fenster und **als dein Benutzer**, nicht
+  als SYSTEM. Befehle aus IDA laufen so mit deinem git, node, PATH und deinen Logins. Klappt die Aufgabenplanung nicht, kommt ein
+  Eintrag unter `HKCU\…\Run` dazu.
+* Verbunden wird über die öffentliche Adresse von Health (`-Server`). Den Einmal-Code tauscht Health beim ersten Verbinden
+  gegen eine Geräte-Id mit langem Secret, und das bleibt die Anmeldung. Cloudflare Mesh richtet ida-connect unter Windows nicht ein.
+* `ida-connect service` ist ein kleiner Wächter: Er startet `ida-connect run` und startet es nach einem Absturz oder Update neu.
+  Stürzt eine neue Version dreimal gleich wieder ab, holt er die alte zurück. Updates laufen wie unter Linux (alle 6 h, Knopf in
+  Health, `ida-connect update`).
+* Lokale Seite nur auf dem PC selbst: `http://127.0.0.1:1111` (PIN: `ida-connect pin`).
+* Entfernen: dasselbe mit `-Uninstall` (oder `-Uninstall -Purge`, dann ist auch die Kopplung weg).
+* Gibt es unter Windows nicht: Lüfter, SMART/SD-Karte, Selbstheilung für systemd-Dienste, Systemupdates (apt usw.), Mesh, Docker-Login.
+  Befehle als anderer Benutzer gehen nicht. Der Exit-Code eines Befehls ist der des letzten Programms mit Fehler, sonst 1 bei
+  PowerShell-Fehlern.
+* Pfade: `C:/Users/…` oder `C:\Users\…`. Im Datei-Browser von Health ist `/` die Liste der Laufwerke.
+
 ## Updates
 
 ```sh

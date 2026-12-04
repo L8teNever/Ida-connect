@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 use crate::link::{Cfg, Shared};
+#[cfg(unix)]
 use crate::ops;
 
 pub const REPO: &str = "L8teNever/Ida-connect";
@@ -63,6 +64,14 @@ async fn github_latest() -> Result<String, String> {
     if !url.starts_with("https://") {
         return Err("ungültige Adresse".into());
     }
+    #[cfg(windows)]
+    return crate::win::github_latest(&url).await;
+    #[cfg(unix)]
+    github_latest_sh(&url).await
+}
+
+#[cfg(unix)]
+async fn github_latest_sh(url: &str) -> Result<String, String> {
     let r = ops::exec(&format!("curl -s -o /dev/null --max-time 20 -w '%{{redirect_url}}' '{url}'"), "", 30).await?;
     let loc = r["stdout"].as_str().unwrap_or("").to_string();
     if loc.is_empty() {
@@ -85,7 +94,7 @@ pub async fn check() -> Value {
 
 /// Gekoppelt? Dann Adressen von Health (Mesh zuerst) und eine Datei mit den Anmelde-Köpfen für curl (-H @datei).
 /// Die Datei liegt neben der Config (Ordner nur für root) – das Secret steht so nie in einer Befehlszeile.
-fn via_health() -> Option<(Vec<String>, String)> {
+pub fn via_health() -> Option<(Vec<String>, String)> {
     let p = crate::config::path();
     // leise lesen: `ida-connect update --check` ohne root darf die Config nicht lesen können, dann eben GitHub
     let c: crate::config::Config = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
@@ -121,11 +130,15 @@ pub fn safe_url(u: &str) -> bool {
 
 fn write_private(p: &std::path::Path, s: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(p)?;
-    f.write_all(s.as_bytes())
+    crate::config::private_file(p)?.write_all(s.as_bytes())
 }
 
+#[cfg(windows)]
+async fn health_release(base: &str, hdr: &str) -> Result<String, String> {
+    crate::win::health_release(base, hdr).await
+}
+
+#[cfg(unix)]
 async fn health_release(base: &str, hdr: &str) -> Result<String, String> {
     let r = ops::exec(&format!("curl -fsS --connect-timeout 5 --max-time 25 -H @'{hdr}' '{base}/api/v1/agent/release'"), "", 35).await?;
     if r["code"].as_i64() != Some(0) {
@@ -138,6 +151,7 @@ async fn health_release(base: &str, hdr: &str) -> Result<String, String> {
 
 /// Shell-Befehl, der das Update ausführt. Über Health: Skript von Health laden (nach /etc/ida-connect/install.sh) und mit
 /// --health starten – das Skript lädt dann auch das Programm über Health. Sonst wie früher von GitHub.
+#[cfg(unix)]
 pub async fn script() -> String {
     if std::env::var("IDA_CONNECT_INSTALL_URL").is_err()
         && let Some((bases, hdr)) = via_health()
@@ -158,6 +172,12 @@ pub async fn script() -> String {
 
 /// Install-Skript losgelöst vom Dienst starten (eigene systemd-Unit): der Dienst wird dabei neu gestartet,
 /// das Update läuft trotzdem zu Ende. Ohne systemd-run: im Hintergrund mit Log in /tmp.
+#[cfg(windows)]
+pub async fn install() -> Result<Value, String> {
+    crate::win::install().await
+}
+
+#[cfg(unix)]
 pub async fn install() -> Result<Value, String> {
     let script = script().await.replace('\'', "'\\''");
     let cmd = format!(
@@ -172,6 +192,7 @@ pub async fn install() -> Result<Value, String> {
     Ok(json!({"started": true, "output": out}))
 }
 
+#[cfg(unix)]
 pub fn install_url() -> String {
     std::env::var("IDA_CONNECT_INSTALL_URL").unwrap_or_else(|_| ops::INSTALL_URL.to_string())
 }

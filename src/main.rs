@@ -6,11 +6,21 @@ mod health;
 mod heal;
 mod host;
 mod link;
+#[cfg(unix)]
+mod metrics;
+#[cfg(windows)]
+#[path = "win_metrics.rs"]
 mod metrics;
 mod ops;
+#[cfg(unix)]
+mod pty;
+#[cfg(windows)]
+#[path = "win_pty.rs"]
 mod pty;
 mod update;
 mod web;
+#[cfg(windows)]
+mod win;
 
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +40,33 @@ const HELP: &str = "ida-connect – Agent für IDA Health
   ida-connect auto-update on|off   neue Versionen selbst installieren (Standard: an, alle 6 Stunden)
   ida-connect --version
 
-Umgebung: IDA_CONNECT_LISTEN (Standard 0.0.0.0:1111), IDA_CONNECT_CONFIG, IDA_CONNECT_SERVER";
+Umgebung: IDA_CONNECT_LISTEN (Standard 0.0.0.0:1111, unter Windows 127.0.0.1:1111), IDA_CONNECT_CONFIG, IDA_CONNECT_SERVER
+
+Windows: läuft als Aufgabe „ida-connect“ (Aufgabenplanung, ab Systemstart, als dein Benutzer) mit
+  ida-connect service      Wächter: startet den Agenten und nach Absturz/Update neu
+Installieren, Update und Entfernen über install.ps1 (siehe README).";
+
+#[cfg(unix)]
+const DEFAULT_LISTEN: &str = "0.0.0.0:1111";
+/// Windows: nur lokal (sonst fragt die Firewall, und die lokale Seite braucht man nur auf dem PC selbst)
+#[cfg(windows)]
+const DEFAULT_LISTEN: &str = "127.0.0.1:1111";
+
+#[cfg(unix)]
+fn is_admin() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Windows: alles liegt im Benutzerordner – kein Administrator nötig.
+#[cfg(windows)]
+fn is_admin() -> bool {
+    true
+}
+
+#[cfg(unix)]
+const SUDO: &str = "sudo ";
+#[cfg(windows)]
+const SUDO: &str = "";
 
 fn main() {
     // rustls kommt ohne Standard-Backend (tokio-tungstenite ohne default features) – ring fest einstellen,
@@ -64,7 +100,7 @@ fn main() {
             let mut c = config::Config::load();
             c.auto_update = on;
             if c.save().is_err() {
-                eprintln!("Kann {} nicht schreiben (als root ausführen)", config::path().display());
+                eprintln!("Kann {} nicht schreiben{}", config::path().display(), if cfg!(unix) { " (als root ausführen)" } else { "" });
                 std::process::exit(1);
             }
             restart_service();
@@ -78,7 +114,7 @@ fn main() {
             let mut c = config::Config::load();
             c.server = url.trim_end_matches('/').to_string();
             if c.save().is_err() {
-                eprintln!("Kann {} nicht schreiben (als root ausführen)", config::path().display());
+                eprintln!("Kann {} nicht schreiben{}", config::path().display(), if cfg!(unix) { " (als root ausführen)" } else { "" });
                 std::process::exit(1);
             }
             println!("Server: {}", c.server);
@@ -101,9 +137,17 @@ fn main() {
                 eprintln!("Kann {} nicht schreiben (als root ausführen)", p.display());
                 std::process::exit(1);
             }
+            #[cfg(unix)]
             println!("Code gespeichert. Jetzt den Dienst neu starten: sudo systemctl restart ida-connect");
+            #[cfg(windows)]
+            {
+                win::request_restart();
+                println!("Code gespeichert – ida-connect koppelt in ein paar Sekunden (ida-connect status).");
+            }
         }
         None | Some("run") => run(),
+        #[cfg(windows)]
+        Some("service") => win::service(),
         Some(x) => {
             eprintln!("Unbekannt: {x}\n\n{HELP}");
             std::process::exit(2);
@@ -116,6 +160,8 @@ fn run() {
     rt.block_on(async {
         let cfg = Arc::new(Mutex::new(config::Config::load()));
         let state: link::Shared = Arc::new(Mutex::new(link::State::default()));
+        #[cfg(windows)]
+        win::clear_restart();
         // Code aus "ida-connect pair" oder dem Install-Skript (--code)
         let pc = config::path().with_file_name("pair-code");
         if let Ok(code) = std::fs::read_to_string(&pc) {
@@ -125,7 +171,7 @@ fn run() {
             }
         }
         let wake = Arc::new(tokio::sync::Notify::new());
-        let listen = std::env::var("IDA_CONNECT_LISTEN").unwrap_or_else(|_| "0.0.0.0:1111".into());
+        let listen = std::env::var("IDA_CONNECT_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.into());
         if listen != "off" {
             tokio::spawn(web::serve(listen, cfg.clone(), state.clone(), wake.clone()));
         }
@@ -133,12 +179,24 @@ fn run() {
         tokio::spawn(fan::run(cfg.clone()));
         tokio::spawn(heal::run_loop(cfg.clone()));
         let l = tokio::spawn(link::run(cfg, state, wake));
+        #[cfg(unix)]
         tokio::select! {
             _ = l => {},
             _ = tokio::signal::ctrl_c() => {},
             _ = async {
                 if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) { s.recv().await; }
             } => {},
+        }
+        #[cfg(windows)]
+        {
+            let restart = tokio::select! {
+                _ = l => false,
+                _ = tokio::signal::ctrl_c() => false,
+                _ = win::restart_requested() => true,
+            };
+            if restart {
+                std::process::exit(win::RESTART_CODE); // der Wächter startet neu (ggf. die neue Version)
+            }
         }
         fan::restore(); // Lüfter wieder dem Gerät überlassen
     });
@@ -165,7 +223,7 @@ fn cli_mesh(args: &[String]) {
         eprintln!("Mesh-Adresse muss mit http:// oder https:// anfangen");
         std::process::exit(2);
     }
-    if unsafe { libc::geteuid() } != 0 {
+    if !is_admin() {
         eprintln!("Bitte als root: sudo ida-connect mesh …");
         std::process::exit(1);
     }
@@ -199,8 +257,14 @@ fn cli_mesh(args: &[String]) {
 }
 
 /// Dienst neu starten, damit er geänderte Einstellungen liest (er hält sie im Speicher).
+#[cfg(unix)]
 fn restart_service() {
     let _ = std::process::Command::new("systemctl").args(["try-restart", "ida-connect"]).status();
+}
+
+#[cfg(windows)]
+fn restart_service() {
+    win::request_restart();
 }
 
 /// `ida-connect update`: nachsehen und installieren. Läuft das Install-Skript in einer eigenen systemd-Unit, übersteht es den
@@ -219,17 +283,29 @@ fn cli_update(flag: &str) {
         println!("Neueste:     {latest}");
     }
     if flag == "--check" {
-        println!("{}", if v["available"] == true { "Update verfügbar: sudo ida-connect update" } else { "Aktuell." });
+        println!("{}", if v["available"] == true { format!("Update verfügbar: {SUDO}ida-connect update") } else { "Aktuell.".into() });
         return;
     }
     if v["available"] != true && flag != "--force" {
-        println!("Schon aktuell. (Neu installieren: sudo ida-connect update --force)");
+        println!("Schon aktuell. (Neu installieren: {SUDO}ida-connect update --force)");
         return;
     }
-    if unsafe { libc::geteuid() } != 0 {
+    if !is_admin() {
         eprintln!("Bitte als root: sudo ida-connect update");
         std::process::exit(1);
     }
+    #[cfg(windows)]
+    {
+        match rt.block_on(update::install()) {
+            Ok(_) => println!("Installiert – ida-connect startet in ein paar Sekunden neu."),
+            Err(e) => {
+                eprintln!("Update fehlgeschlagen: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
     let script = rt.block_on(update::script());
     let has_run = std::process::Command::new("sh").args(["-c", "command -v systemd-run"]).output().is_ok_and(|o| o.status.success());
     let st = if has_run {
@@ -243,5 +319,6 @@ fn cli_update(flag: &str) {
             eprintln!("Update fehlgeschlagen – siehe Ausgabe oben.");
             std::process::exit(1);
         }
+    }
     }
 }

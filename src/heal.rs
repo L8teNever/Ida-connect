@@ -169,7 +169,7 @@ async fn check(r: &Rule) -> Result<(), String> {
             Ok(Err(e)) => Err(format!("Port nicht erreichbar: {e}")),
             Err(_) => Err("Port nicht erreichbar (Zeitlimit)".into()),
         },
-        "http" => match run(&["curl", "-fsS", "-m", "10", "-o", "/dev/null", "--", t], 15).await? {
+        "http" => match run(&["curl", "-fsS", "-m", "10", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "--", t], 15).await? {
             (0, _) => Ok(()),
             (c, o) => Err(format!("HTTP-Prüfung fehlgeschlagen (curl {c}): {o}")),
         },
@@ -430,6 +430,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Prüfbefehle sind sh; unter Windows wäre es PowerShell
     fn checks_and_actions() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {

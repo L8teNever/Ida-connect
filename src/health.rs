@@ -44,6 +44,7 @@ pub fn parse_throttled(s: &str) -> Option<u32> {
 }
 
 /// Unterspannung gerade jetzt (Raspberry Pi, Treiber rpi_volt) – billig genug für jede Messung.
+#[cfg_attr(windows, allow(dead_code))] // Windows-Messwerte haben keine Unterspannung
 pub fn undervoltage_now() -> Option<bool> {
     let rd = std::fs::read_dir(format!("{}/class/hwmon", host::get().sys_dir)).ok()?;
     for e in rd.flatten() {

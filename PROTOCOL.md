@@ -28,6 +28,12 @@ Falsche Anmeldung: Health schließt mit Code 4401 (Gerät gelöscht/Secret falsc
 
 `info`: `hostname, os, kernel, arch, cpu_model, cores, mem_total, mode (systemd), mesh {ip, status}, boot (Unix-Zeit),
 route ("mesh" | "public" – über welchen Weg das Gerät gerade verbunden ist), auto_update (bool), update {current, latest, available}`
+plus `platform` ("linux" | "windows"). Unter Windows ist `mode` "windows", und dazu kommen `user` (Windows-Benutzer, unter dem der
+Agent läuft) und `home` (`C:/Users/…`).
+
+**Windows-Geräte:** `exec` läuft in PowerShell 5.1 als der angemeldete Benutzer (`user` muss leer sein). Pfade sind `C:/…`,
+`C:\…` oder `/C:/…`, und `fs_list` mit `/` liefert die Laufwerke (`C:`, `D:` …). `pty_open` startet PowerShell (ConPTY). Messwerte
+kommen ohne `load`, `temps`, `fans` und `io`. `mesh_*` gibt einen Fehler zurück, `docker_login` gibt `skipped` zurück, `fan_list` ist leer.
 
 `m` (kompakt, Bytes/Bytes pro Sekunde, °C, U/min):
 ```json

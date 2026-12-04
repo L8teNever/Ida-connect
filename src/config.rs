@@ -46,7 +46,19 @@ fn yes() -> bool {
 
 
 pub fn path() -> PathBuf {
-    std::env::var("IDA_CONNECT_CONFIG").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/etc/ida-connect/config.json"))
+    std::env::var("IDA_CONNECT_CONFIG").map(PathBuf::from).unwrap_or_else(|_| default_path())
+}
+
+#[cfg(unix)]
+fn default_path() -> PathBuf {
+    PathBuf::from("/etc/ida-connect/config.json")
+}
+
+/// Windows: neben dem Programm (%LOCALAPPDATA%\Programs\ida-connect\config.json, nur für den Benutzer lesbar) –
+/// so finden Dienst und Befehle im Terminal dieselbe Datei, egal mit welcher Umgebung sie starten.
+#[cfg(windows)]
+fn default_path() -> PathBuf {
+    crate::win::install_dir().join("config.json")
 }
 
 impl Config {
@@ -98,26 +110,47 @@ impl Config {
 
     pub fn save_to(&self, p: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let p = p.to_path_buf();
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d)?;
         }
         let tmp = p.with_extension("tmp");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = private_file(&tmp)?;
         f.write_all(serde_json::to_string_pretty(self).unwrap_or_default().as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, &p)
     }
 }
 
+/// Datei neu anlegen, nur für den Besitzer lesbar (Unix 0600; unter Windows erbt sie die Rechte des Benutzerordners).
+pub fn private_file(p: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(p)
+}
+
 /// Zufallsbytes aus dem Kernel.
+#[cfg(unix)]
 pub fn random_bytes(n: usize) -> Vec<u8> {
     let mut b = vec![0u8; n];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
         use std::io::Read;
         let _ = f.read_exact(&mut b);
     }
+    b
+}
+
+/// Zufallsbytes vom System (Windows hat kein /dev/urandom).
+#[cfg(windows)]
+pub fn random_bytes(n: usize) -> Vec<u8> {
+    use ring::rand::SecureRandom;
+    let mut b = vec![0u8; n];
+    ring::rand::SystemRandom::new().fill(&mut b).expect("Zufall vom System");
     b
 }
 

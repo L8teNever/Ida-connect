@@ -27,6 +27,42 @@ jobs:
       - run: cargo clippy --release -- -D warnings
       - run: cargo test
 
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --release -- -D warnings
+      - run: cargo test
+      - name: install.ps1 lässt sich parsen
+        shell: pwsh
+        run: |
+          $e = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$e) | Out-Null
+          if ($e) { $e; exit 1 }
+
+  build-windows:
+    needs: test-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Version 0.1.<Lauf>
+        shell: bash
+        run: sed -i "0,/^version = \"0.1.0\"/s//version = \"0.1.${{ github.run_number }}\"/" Cargo.toml
+      - run: cargo build --release
+        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+      - shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/ida-connect.exe dist/ida-connect-windows-x86_64.exe
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with: { name: "bin-windows", path: dist/ }
+
   build:
     needs: test
     runs-on: ubuntu-latest
@@ -55,7 +91,7 @@ jobs:
         with: { name: "bin-${{ matrix.name }}", path: dist/ }
 
   release:
-    needs: build
+    needs: [build, build-windows]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -68,6 +104,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V="0.1.${{ github.run_number }}"
-          gh release create "v${V}" dist/ida-connect-x86_64 dist/ida-connect-aarch64 dist/ida-connect-armv7 install.sh \
+          gh release create "v${V}" dist/ida-connect-x86_64 dist/ida-connect-aarch64 dist/ida-connect-armv7 \
+            dist/ida-connect-windows-x86_64.exe install.sh install.ps1 \
             --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --latest --title "ida-connect ${V}" \
             --notes "Installieren: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | sudo sh"
