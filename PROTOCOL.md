@@ -31,7 +31,7 @@ route ("mesh" | "public" – über welchen Weg das Gerät gerade verbunden ist),
 plus `platform` ("linux" | "windows"). Unter Windows ist `mode` "windows", und dazu kommen `user` (Windows-Benutzer, unter dem der
 Agent läuft) und `home` (`C:/Users/…`).
 
-**Windows-Geräte:** `exec` läuft in PowerShell 5.1 als der angemeldete Benutzer (`user` muss leer sein). Pfade sind `C:/…`,
+**Windows-Geräte:** `exec` läuft in PowerShell 5.1 als der angemeldete Benutzer, normalerweise mit Administrator-Rechten (install.ps1 ohne `-NoAdmin`) (`user` muss leer sein). Pfade sind `C:/…`,
 `C:\…` oder `/C:/…`, und `fs_list` mit `/` liefert die Laufwerke (`C:`, `D:` …). `pty_open` startet PowerShell (ConPTY). Messwerte
 kommen ohne `load`, `temps`, `fans` und `io`. `mesh_*` gibt einen Fehler zurück, `docker_login` gibt `skipped` zurück, `fan_list` ist leer.
 
@@ -40,8 +40,10 @@ kommen ohne `load`, `temps`, `fans` und `io`. `mesh_*` gibt einen Fehler zurück
 {"t":"m","ts":1763700000,"cpu":12.5,"cores":[10.1,14.9],"mem":[used,total],"swap":[used,total],
  "load":[0.3,0.2,0.1],"up":12345,"procs":180,
  "temps":[["cpu",48.2]],"fans":[["fan1",1200]],
- "disks":[["/",used,total]],"net":[["eth0",rx_bps,tx_bps]],"io":[["mmcblk0",read_bps,write_bps]]}
+ "disks":[["/",used,total]],"net":[["eth0",rx_bps,tx_bps]],"io":[["mmcblk0",read_bps,write_bps]],
+ "gpus":[["NVIDIA GeForce RTX 3070",37.5,vram_used,vram_total,52.0]]}
 ```
+`gpus`: je Grafikkarte Name, Auslastung in %, VRAM belegt/gesamt in Bytes, Temperatur in °C; Unbekanntes ist `null`, ohne erkannte GPU leer. Quellen: `nvidia-smi` (Linux und Windows), amdgpu über `/sys/class/drm` (Linux), unter Windows sonst die Leistungsindikatoren „GPU Engine“ wie im Task-Manager (Intel, AMD, NVIDIA). Abgefragt wird alle 5 s in einem eigenen Thread.
 
 ## Health → Gerät
 

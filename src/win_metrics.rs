@@ -52,6 +52,7 @@ impl Sampler {
             "swap": [self.sys.used_swap(), self.sys.total_swap()],
             "load": [], "up": System::uptime(), "procs": 0,
             "undervolt": Value::Null, "temps": [], "fans": [], "disks": disks(), "net": net, "io": [],
+            "gpus": crate::gpu::current(),
         })
     }
 }

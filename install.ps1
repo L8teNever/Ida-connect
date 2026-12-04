@@ -1,4 +1,4 @@
-# ida-connect unter Windows installieren, aktualisieren oder entfernen (PowerShell, KEIN Administrator noetig).
+# ida-connect unter Windows installieren, aktualisieren oder entfernen (PowerShell; fragt einmal per UAC nach Administrator).
 #
 # Den fertigen Befehl (mit Code) gibt IDA Health unter "Geraet hinzufuegen" -> Windows. Von Hand:
 #
@@ -9,8 +9,10 @@
 # -Health: Programm ueber IDA Health laden (Repo darf privat sein; Anmeldung mit -Code bzw. der Kopplung).
 #
 # ida-connect liegt dann in %LOCALAPPDATA%\Programs\ida-connect (mit config.json und ida-connect.log) und startet ueber die
-# Aufgabenplanung (Aufgabe "ida-connect") bei deiner Anmeldung ohne Fenster - als DEIN Benutzer, damit Befehle aus IDA mit
-# deinem git, node, PATH usw. laufen. Lokale Seite: http://127.0.0.1:1111 (PIN: ida-connect pin).
+# Aufgabenplanung (Aufgabe "ida-connect") bei deiner Anmeldung ohne Fenster - als DEIN Benutzer, aber als Administrator
+# ("Mit hoechsten Privilegien", ohne UAC-Abfrage beim Start). Befehle aus IDA laufen so mit deinem git, node, PATH usw. und
+# duerfen alles, was eine Admin-PowerShell darf. -NoAdmin: ohne Administrator (Befehle nur mit normalen Rechten).
+# Lokale Seite: http://127.0.0.1:1111 (PIN: ida-connect pin).
 # Das Skript laeuft per scriptblock in deiner Sitzung: deshalb nie "exit" (das wuerde dein Fenster schliessen), sondern throw/return.
 param(
     [string]$Server = "",
@@ -18,21 +20,54 @@ param(
     [switch]$Health,
     [switch]$Update,
     [switch]$Uninstall,
-    [switch]$Purge
+    [switch]$Purge,
+    [switch]$NoAdmin,
+    # intern: beim Neustart als Administrator (UAC) Benutzer und Profilordner des Aufrufers mitgeben
+    [string]$ForUser = "",
+    [string]$ForAppData = ""
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+# ---- Administrator: einmal per UAC neu starten (die Aufgabe "mit hoechsten Privilegien" darf nur ein Admin anlegen) ----
+$elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $NoAdmin -and -not $elevated) {
+    Write-Host '> ida-connect braucht einmal Administrator-Rechte - bitte die Windows-Abfrage bestaetigen' -ForegroundColor Cyan
+    $self = Join-Path $env:TEMP 'ida-connect-install.ps1'
+    Set-Content -Path $self -Value $MyInvocation.MyCommand.ScriptBlock.ToString() -Encoding UTF8
+    $q = { param($v) "'" + ($v -replace "'", "''") + "'" }
+    $inner = "& $(& $q $self) -ForUser $(& $q "$env:USERDOMAIN\$env:USERNAME") -ForAppData $(& $q $env:LOCALAPPDATA)"
+    if ($Server) { $inner += " -Server $(& $q $Server)" }
+    if ($Code) { $inner += " -Code $(& $q $Code)" }
+    foreach ($sw in 'Health', 'Update', 'Uninstall', 'Purge') { if ((Get-Variable $sw -ValueOnly).IsPresent) { $inner += " -$sw" } }
+    # Fenster bleibt offen, bis man Enter drueckt - sonst sieht man Fehler nicht
+    $inner = "try { $inner } catch { Write-Host `$_ -ForegroundColor Red }; Read-Host 'Fertig - Enter schliesst das Fenster'"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner))  # so kommen Anfuehrungszeichen heil an
+    try {
+        Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc"
+    } catch {
+        throw 'Ohne Administrator geht es nicht (Abfrage abgelehnt?). Ohne Admin-Rechte installieren: dasselbe mit -NoAdmin.'
+    } finally {
+        Start-Sleep -Milliseconds 300
+    }
+    Remove-Item -Force $self -ErrorAction SilentlyContinue
+    Write-Host 'OK fertig (Ausgabe im Administrator-Fenster)' -ForegroundColor Green
+    return
+}
+
 $Repo = 'L8teNever/Ida-connect'
 $Asset = 'ida-connect-windows-x86_64.exe'
-$Dir = Join-Path $env:LOCALAPPDATA 'Programs\ida-connect'
+$AppData = if ($ForAppData) { $ForAppData } else { $env:LOCALAPPDATA }
+$Dir = Join-Path $AppData 'Programs\ida-connect'
 $Exe = Join-Path $Dir 'ida-connect.exe'
 $Conf = Join-Path $Dir 'config.json'
 $Task = 'ida-connect'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$Me = "$env:USERDOMAIN\$env:USERNAME"
+$Me = if ($ForUser) { $ForUser } else { "$env:USERDOMAIN\$env:USERNAME" }
+$Level = if ($elevated -and -not $NoAdmin) { 'Highest' } else { 'Limited' }
 
 function Say($m) { Write-Host "> $m" -ForegroundColor Cyan }
 function Ok($m) { Write-Host "OK $m" -ForegroundColor Green }
@@ -134,14 +169,15 @@ $viaTask = $false
 try {
     $a = New-ScheduledTaskAction -Execute $hidden -Argument $arg -WorkingDirectory $Dir
     $t = New-ScheduledTaskTrigger -AtLogOn -User $Me
-    $p = New-ScheduledTaskPrincipal -UserId $Me -LogonType Interactive -RunLevel Limited
+    $p = New-ScheduledTaskPrincipal -UserId $Me -LogonType Interactive -RunLevel $Level
     $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $Task -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null
     Remove-ItemProperty -Path $RunKey -Name $Task -ErrorAction SilentlyContinue
     Start-ScheduledTask -TaskName $Task
     $viaTask = $true
-    Ok 'Autostart: Aufgabe "ida-connect" (bei Anmeldung, ohne Fenster)'
+    if ($Level -eq 'Highest') { Ok 'Autostart: Aufgabe "ida-connect" (bei Anmeldung, ohne Fenster, als Administrator)' }
+    else { Ok 'Autostart: Aufgabe "ida-connect" (bei Anmeldung, ohne Fenster, ohne Administrator)' }
 } catch {
     Say "Aufgabenplanung nicht moeglich ($($_.Exception.Message)) - nehme den Autostart im Benutzerprofil"
     Set-ItemProperty -Path $RunKey -Name $Task -Value "`"$hidden`" $arg"

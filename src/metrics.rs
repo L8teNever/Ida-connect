@@ -119,6 +119,7 @@ impl Sampler {
             "swap": [(swap_total.saturating_sub(g("SwapFree"))) * 1024, swap_total * 1024],
             "load": la, "up": up as u64, "procs": procs,
             "undervolt": crate::health::undervoltage_now(), "temps": temps, "fans": fans, "disks": disks(), "net": net, "io": io,
+            "gpus": crate::gpu::current(),
         })
     }
 }

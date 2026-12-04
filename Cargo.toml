@@ -17,11 +17,11 @@ libc = "0.2.191"
 nix = { version = "0.32.0", features = ["term", "process", "fs", "signal", "ioctl"] }
 
 [target.'cfg(windows)'.dependencies]
-# Windows: Messwerte (statt /proc), Terminal über ConPTY, Zufall (statt /dev/urandom)
+# Windows: Messwerte (statt /proc, GPU über Leistungsindikatoren), Terminal über ConPTY, Zufall (statt /dev/urandom)
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
 portable-pty = "0.9"
 ring = "0.17"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Performance"] }
 
 [profile.release]
 opt-level = "z"

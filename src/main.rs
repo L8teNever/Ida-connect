@@ -2,6 +2,7 @@
 //! lokale Seite auf Port 1111 zum Koppeln, optional Cloudflare Mesh. Siehe README.md und PROTOCOL.md.
 mod config;
 mod fan;
+mod gpu;
 mod health;
 mod heal;
 mod host;
@@ -42,7 +43,7 @@ const HELP: &str = "ida-connect – Agent für IDA Health
 
 Umgebung: IDA_CONNECT_LISTEN (Standard 0.0.0.0:1111, unter Windows 127.0.0.1:1111), IDA_CONNECT_CONFIG, IDA_CONNECT_SERVER
 
-Windows: läuft als Aufgabe „ida-connect“ (Aufgabenplanung, ab Systemstart, als dein Benutzer) mit
+Windows: läuft als Aufgabe „ida-connect“ (Aufgabenplanung, bei Anmeldung, als dein Benutzer mit Administrator-Rechten) mit
   ida-connect service      Wächter: startet den Agenten und nach Absturz/Update neu
 Installieren, Update und Entfernen über install.ps1 (siehe README).";
 
