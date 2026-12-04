@@ -246,7 +246,7 @@ mod pdh {
         let fmt = if large { PDH_FMT_LARGE } else { PDH_FMT_DOUBLE };
         let (mut size, mut count) = (0u32, 0u32);
         let st = unsafe { PdhGetFormattedCounterArrayW(c, fmt, &mut size, &mut count, std::ptr::null_mut()) };
-        if st as u32 != PDH_MORE_DATA as u32 || size == 0 {
+        if st != PDH_MORE_DATA || size == 0 {
             return Vec::new();
         }
         let mut buf = vec![0u64; (size as usize).div_ceil(8)];
